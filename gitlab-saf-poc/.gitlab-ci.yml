@@ -1,0 +1,115 @@
+stages:
+  - convert
+  - publish
+
+variables:
+  SAF_VERSION: "1.4.13"
+  HDF_OUTPUT: "hdf_output"
+
+# ── CONVERSION JOB ──────────────────────────────────────────────────────────
+convert:
+  stage: convert
+  image: node:18
+  before_script:
+    - npm install -g @mitre/saf@${SAF_VERSION}
+    - saf --version
+    - mkdir -p ${HDF_OUTPUT}
+
+  script:
+    # ── CKL ──────────────────────────────────────────────────────────────────
+    - echo "=== Converting CKL files ==="
+    - |
+      for f in sample_data/ckl/*.ckl; do
+        [ -f "$f" ] || { echo "No CKL files found — skipping"; continue; }
+        base=$(basename "$f" .ckl)
+        echo "Converting: $f"
+        saf convert ckl2hdf -i "$f" -o "${HDF_OUTPUT}/${base}_ckl.json" && echo "Success" || echo "Failed: $f"
+      done
+
+    # ── CKLB ─────────────────────────────────────────────────────────────────
+    - echo "=== Converting CKLB files ==="
+    - |
+      for f in sample_data/ckl/*.cklb; do
+        [ -f "$f" ] || { echo "No CKLB files found — skipping"; continue; }
+        base=$(basename "$f" .cklb)
+        echo "Converting: $f"
+        saf convert cklb2hdf -i "$f" -o "${HDF_OUTPUT}/${base}_cklb.json" && echo "Success" || echo "Failed: $f"
+      done
+
+    # ── SCAP / XCCDF ─────────────────────────────────────────────────────────
+    - echo "=== Converting SCAP/XCCDF files ==="
+    - |
+      for f in sample_data/scap/*.xml; do
+        [ -f "$f" ] || { echo "No SCAP files found — skipping"; continue; }
+        base=$(basename "$f" .xml)
+        echo "Converting: $f"
+        saf convert xccdf_results2hdf -i "$f" -o "${HDF_OUTPUT}/${base}_scap.json" && echo "Success" || echo "Failed: $f"
+      done
+
+    # ── PROWLER ──────────────────────────────────────────────────────────────
+    - echo "=== Converting Prowler files ==="
+    - |
+      for f in sample_data/prowler/*.json; do
+        [ -f "$f" ] || { echo "No Prowler files found — skipping"; continue; }
+        base=$(basename "$f" .json)
+        echo "Converting: $f"
+        saf convert prowler2hdf -i "$f" -o "${HDF_OUTPUT}/prowler_${base}" && echo "Success" || echo "Failed: $f"
+      done
+
+    # ── MICROSOFT SECURE SCORE ───────────────────────────────────────────────
+    - echo "=== Converting Secure Score files ==="
+    - |
+      for f in sample_data/secure_score/*.json; do
+        [ -f "$f" ] || { echo "No Secure Score files found — skipping"; continue; }
+        base=$(basename "$f" .json)
+        echo "Converting: $f"
+        saf convert msft_secure2hdf -i "$f" -o "${HDF_OUTPUT}/${base}_secure_score.json" && echo "Success" || echo "Failed: $f"
+      done
+
+    # ── SUMMARY ──────────────────────────────────────────────────────────────
+    - echo "=== HDF Output Summary ==="
+    - find ${HDF_OUTPUT} -name "*.json" | sort
+    - echo "Total files $(find ${HDF_OUTPUT} -name '*.json' | wc -l)"
+    - |
+      find ${HDF_OUTPUT} -name "*.json" | sort | while read f; do
+        echo ""
+        echo ">>> $f"
+        saf view summary -i "$f" || echo "  (summary unavailable)"
+      done
+
+  artifacts:
+    name: "hdf-results-${CI_COMMIT_SHORT_SHA}"
+    paths:
+      - ${HDF_OUTPUT}/
+    expire_in: 30 days
+    when: always
+
+# ── HEIMDALL PAGES JOB ──────────────────────────────────────────────────────
+pages:
+  stage: publish
+  image: node:18
+  dependencies:
+    - convert
+  before_script:
+    - npm install -g @mitre/heimdall-lite
+  script:
+    # Copy Heimdall Lite static files to public/ for GitLab Pages
+    - mkdir -p public
+    - HEIMDALL_PATH=$(npm root -g)/@mitre/heimdall-lite
+    - cp -r ${HEIMDALL_PATH}/dist/* public/ 2>/dev/null || cp -r ${HEIMDALL_PATH}/* public/ 2>/dev/null || true
+
+    # Copy HDF files into public so they are accessible
+    - mkdir -p public/hdf
+    - cp ${HDF_OUTPUT}/*.json public/hdf/ 2>/dev/null || true
+    - find public/hdf -name "*.json" | sort
+    - echo "Heimdall Pages deployed"
+
+  artifacts:
+    paths:
+      - public
+    expire_in: 30 days
+
+  # Only run pages deployment on main branch
+  only:
+    - main
+    - master
